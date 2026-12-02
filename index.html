@@ -162,6 +162,14 @@ const syncHTML=()=>sb&&cloud.user?`<div id="sync" class="sync ${cloud.state}">${
 function queuePush(){cloud.pending=true;clearTimeout(cloud.timer);cloud.timer=setTimeout(push,600)}
 async function push(){
   if(!sb||!cloud.user||cloud.busy)return;cloud.busy=true;
+  if(!S.plans.length&&!cloud.allowEmpty){
+    const {data}=await sb.from('finanzas').select('data').eq('user_id',cloud.user.id).maybeSingle();
+    if(data&&data.data&&data.data.plans&&data.data.plans.length){
+      cloud.pending=false;cloud.busy=false;S=toSept(toV3(data.data));saveLocal();
+      if(!sheetbg().classList.contains('on'))render();setSync('ok');return;
+    }
+  }
+  cloud.allowEmpty=false;
   while(cloud.pending){
     cloud.pending=false;setSync('saving');
     const {error}=await sb.from('finanzas').upsert({user_id:cloud.user.id,data:JSON.parse(JSON.stringify(S)),updated_at:new Date().toISOString()});
@@ -203,19 +211,19 @@ async function doLogin(signup){
   const {data,error}=signup?await sb.auth.signUp({email:e,password:p}):await sb.auth.signInWithPassword({email:e,password:p});
   if(error){const m=error.message||'';return err('l-err',/invalid login/i.test(m)?'Email o contraseña incorrectos':/already registered/i.test(m)?'Ese email ya tiene cuenta: pulsa Entrar':/fetch|network/i.test(m)?'Sin conexión. Inténtalo de nuevo con internet':m)}
   if(!data.session)return err('l-err','Cuenta creada. Confirma tu email desde el correo y luego pulsa Entrar.');
-  cloud.user=data.session.user;go(S.open||null);pull();
+  cloud.user=data.session.user;S.open=null;render();await pull();
 }
 async function logout(){
   if(cloud.pending)await push();
   if(cloud.pending){toast('Aún hay cambios sin guardar en la nube');return}
-  await sb.auth.signOut();cloud.user=null;S={plans:[],open:null,sept:true};saveLocal();renderLogin();
+  await sb.auth.signOut();cloud.user=null;cloud.pending=false;clearTimeout(cloud.timer);S={plans:[],open:null,sept:true};saveLocal();renderLogin();
 }
 async function boot(){
   load();if(!S.plans)S.plans=[];
   if(!sb){render();return}
   let session=null;try{session=(await sb.auth.getSession()).data.session}catch(e){}
   if(!session){renderLogin();return}
-  cloud.user=session.user;render();pull();
+  cloud.user=session.user;render();await pull();
 }
 window.addEventListener('online',()=>{if(cloud.pending)push();else pull()});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')pull()});
@@ -447,7 +455,7 @@ function saveEditPlan(){
   const v={};for(const[k,nm]of BK){v[k]=numOr0(document.getElementById('e-'+k).value);if(isNaN(v[k])||v[k]<0)return err('e-e',`Revisa el saldo de ${nm}`)}
   p.name=n;BK.forEach(([k])=>{p.b[k].meta+=v[k]-p.b[k].initial;p.b[k].initial=v[k]});save();toast('Nota guardada');closeSheet();
 }
-function delPlan(id){S.plans=S.plans.filter(p=>p.id!==id);toast('Nota borrada');go(null)}
+function delPlan(id){S.plans=S.plans.filter(p=>p.id!==id);if(!S.plans.length)cloud.allowEmpty=true;toast('Nota borrada');go(null)}
 
 /* ---------- meses ---------- */
 let mDraft=null;
@@ -744,7 +752,7 @@ function openBackup(){
 }
 async function copyBk(){try{await navigator.clipboard.writeText(document.getElementById('bk').value);toast('Copiado')}catch(e){document.getElementById('bk').select();toast('Selecciónalo y copia a mano')}}
 function impBk(){try{const d=toSept(toV3(JSON.parse(document.getElementById('bk').value)));if(!Array.isArray(d.plans))throw 0;S=d;save();toast('Datos importados');closeSheet()}catch(e){err('bk-e','Ese texto no es una copia válida')}}
-function openReset(){openSheet(`<b style="font-size:20px">Restablecer</b><div class="sub" style="margin-top:6px">Borra todas las notas de este dispositivo. Haz antes una copia de seguridad.</div><button class="btn" style="margin-top:14px;background:var(--bad)" onclick="S={plans:[],open:null,sept:true};save();toast('Borrado');closeSheet()">Borrar todo</button>`)}
+function openReset(){openSheet(`<b style="font-size:20px">Restablecer</b><div class="sub" style="margin-top:6px">Borra todas las notas de este dispositivo. Haz antes una copia de seguridad.</div><button class="btn" style="margin-top:14px;background:var(--bad)" onclick="S={plans:[],open:null,sept:true};cloud.allowEmpty=true;save();toast('Borrado');closeSheet()">Borrar todo</button>`)}
 
 boot();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
