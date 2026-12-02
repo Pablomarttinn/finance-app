@@ -85,12 +85,15 @@ textarea{min-height:120px;font-size:12px;font-family:ui-monospace,monospace}
 .chev{display:inline-block;color:var(--mut);font-size:20px;line-height:1;margin-left:6px;transition:transform .2s}
 .chev.on{transform:rotate(90deg)}
 .sit{margin-top:12px;padding:10px 12px;background:var(--card2);border-radius:10px}
+.sync{font-size:12px;color:var(--mut)}.sync.ok{color:var(--ok)}.sync.offline{color:var(--warn)}.sync.error{color:var(--bad)}
 </style>
 </head>
 <body>
 <div id="app"></div>
 <div class="sheetbg" id="sheetbg" onclick="if(event.target===this)closeSheet()"><div class="sheet" id="sheet"></div></div>
 <div class="toast" id="toast"></div>
+<script src="config.js"></script>
+<script src="supabase.js"></script>
 <script>
 const KEY='finanzas-v3',OLD2='finanzas-v2',OLD1='finanzas-v1';
 const uid=()=>Math.random().toString(36).slice(2,10);
@@ -141,12 +144,81 @@ function toSept(d){
 function load(){
   try{
     const r=localStorage.getItem(KEY);
-    if(r){S=toSept(JSON.parse(r));save();return}
+    if(r){S=toSept(JSON.parse(r));saveLocal();return}
     const o2=localStorage.getItem(OLD2),o1=localStorage.getItem(OLD1);
-    S=(o2||o1)?toSept(toV3(JSON.parse(o2||o1))):{plans:[],open:null,sept:true};save();
+    S=(o2||o1)?toSept(toV3(JSON.parse(o2||o1))):{plans:[],open:null,sept:true};saveLocal();
   }catch(e){S={plans:[],open:null,sept:true}}
 }
-function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}}
+function saveLocal(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}}
+function save(){S.updatedAt=Date.now();saveLocal();if(cloud.user)queuePush()}
+
+/* ---------- nube (Supabase) ---------- */
+const CFG=window.FIN_CONFIG||{};
+const sb=(CFG.url&&CFG.key&&window.supabase)?window.supabase.createClient(CFG.url,CFG.key,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:false}}):null;
+const cloud={user:null,state:'off',pending:false,busy:false,timer:null};
+const SYNC_TXT={off:'',sync:'Sincronizando…',saving:'Guardando…',ok:'Guardado en la nube',offline:'Sin conexión: se guardará al volver',error:'No se pudo guardar en la nube'};
+function setSync(st){cloud.state=st;const e=document.getElementById('sync');if(e){e.textContent=SYNC_TXT[st]||'';e.className='sync '+st}}
+const syncHTML=()=>sb&&cloud.user?`<div id="sync" class="sync ${cloud.state}">${SYNC_TXT[cloud.state]||''}</div>`:'';
+function queuePush(){cloud.pending=true;clearTimeout(cloud.timer);cloud.timer=setTimeout(push,600)}
+async function push(){
+  if(!sb||!cloud.user||cloud.busy)return;cloud.busy=true;
+  while(cloud.pending){
+    cloud.pending=false;setSync('saving');
+    const {error}=await sb.from('finanzas').upsert({user_id:cloud.user.id,data:JSON.parse(JSON.stringify(S)),updated_at:new Date().toISOString()});
+    if(error){cloud.pending=true;cloud.busy=false;setSync(navigator.onLine===false||/fetch|network/i.test(error.message||'')?'offline':'error');return}
+  }
+  cloud.busy=false;setSync('ok');
+}
+async function pull(){
+  if(!sb||!cloud.user)return;
+  if(cloud.pending){push();return}
+  setSync('sync');
+  const {data,error}=await sb.from('finanzas').select('data').eq('user_id',cloud.user.id).maybeSingle();
+  if(error){setSync(/fetch|network/i.test(error.message||'')?'offline':'error');return}
+  if(!data){if(S.plans.length)queuePush();else setSync('ok');return}
+  const r=data.data||{};
+  const localEmpty=!S.plans.length,remoteHas=!!(r.plans&&r.plans.length);
+  if((remoteHas&&localEmpty)||(r.updatedAt||0)>(S.updatedAt||0)){
+    S=toSept(toV3(r));if(!S.plans)S.plans=[];saveLocal();
+    if(!sheetbg().classList.contains('on'))render();
+  }else if(!localEmpty&&(S.updatedAt||0)>(r.updatedAt||0))queuePush();
+  if(!cloud.pending)setSync('ok');
+}
+function renderLogin(msg){
+  document.getElementById('app').innerHTML=`<h1>Finanzas</h1>
+    <div class="card">
+      <div class="sub">Entra para guardar tus datos en la nube y verlos en el móvil y en el ordenador.</div>
+      <label>Email</label><input id="l-e" type="email" autocomplete="username" placeholder="tu@email.com">
+      <label>Contraseña</label><input id="l-p" type="password" autocomplete="current-password" placeholder="Mínimo 6 caracteres">
+      <div class="err" id="l-err">${msg?esc(msg):''}</div>
+      <button class="btn p" style="margin-top:14px" onclick="doLogin(false)">Entrar</button>
+      <button class="btn" style="margin-top:8px" onclick="doLogin(true)">Crear cuenta</button>
+    </div>`;
+}
+async function doLogin(signup){
+  const e=document.getElementById('l-e').value.trim(),p=document.getElementById('l-p').value;
+  if(!/^\S+@\S+\.\S+$/.test(e))return err('l-err','Escribe un email válido');
+  if(p.length<6)return err('l-err','La contraseña necesita al menos 6 caracteres');
+  err('l-err',signup?'Creando cuenta…':'Entrando…');
+  const {data,error}=signup?await sb.auth.signUp({email:e,password:p}):await sb.auth.signInWithPassword({email:e,password:p});
+  if(error){const m=error.message||'';return err('l-err',/invalid login/i.test(m)?'Email o contraseña incorrectos':/already registered/i.test(m)?'Ese email ya tiene cuenta: pulsa Entrar':/fetch|network/i.test(m)?'Sin conexión. Inténtalo de nuevo con internet':m)}
+  if(!data.session)return err('l-err','Cuenta creada. Confirma tu email desde el correo y luego pulsa Entrar.');
+  cloud.user=data.session.user;go(S.open||null);pull();
+}
+async function logout(){
+  if(cloud.pending)await push();
+  if(cloud.pending){toast('Aún hay cambios sin guardar en la nube');return}
+  await sb.auth.signOut();cloud.user=null;S={plans:[],open:null,sept:true};saveLocal();renderLogin();
+}
+async function boot(){
+  load();if(!S.plans)S.plans=[];
+  if(!sb){render();return}
+  let session=null;try{session=(await sb.auth.getSession()).data.session}catch(e){}
+  if(!session){renderLogin();return}
+  cloud.user=session.user;render();pull();
+}
+window.addEventListener('online',()=>{if(cloud.pending)push();else pull()});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')pull()});
 
 /* ---------- utilidades ---------- */
 const eur=n=>new Intl.NumberFormat('es-ES',{style:'currency',currency:'EUR',minimumFractionDigits:Math.round(n*100)%100?2:0,maximumFractionDigits:2,useGrouping:'always'}).format(Math.round(n*100)/100);
@@ -200,7 +272,8 @@ function renderList(){
         <div class="bar s"><i style="width:${Math.min(100,pct(s.plan,s.meta))}%"></i></div>
       </div>`}).join('')||'<div class="item sub">Aún no tienes notas de ahorro.</div>'}
       <button class="add" onclick="openNewPlan()">＋ Nueva nota de ahorro</button></div>
-    <div class="foot"><button class="btn" onclick="openBackup()">Copia de seguridad</button><button class="btn" onclick="openReset()">Restablecer</button></div>`;
+    <div class="foot"><button class="btn" onclick="openBackup()">Copia de seguridad</button><button class="btn" onclick="openReset()">Restablecer</button></div>
+    ${sb&&cloud.user?`<div class="row" style="margin-top:14px">${syncHTML()}<span class="sp"></span><button class="del" style="font-size:14px;color:var(--sub)" onclick="logout()">Cerrar sesión</button></div>`:''}`;
 }
 
 function bucketRow(p,k,s){
@@ -223,7 +296,7 @@ function renderNote(){
   const debt=p.deudas.reduce((x,d)=>x+Math.max(0,d.total-sum(d.repays)),0);
   const fin=p.becas.reduce((x,b)=>x+rec(b)-sum(b.expenses),0);
   document.getElementById('app').innerHTML=`
-  <button class="back" onclick="go(null)">‹ Notas</button>
+  <div class="row"><button class="back" onclick="go(null)">‹ Notas</button><span class="sp"></span>${syncHTML()}</div>
   <div class="row"><h1 style="flex:1">${esc(p.name)}</h1><button class="del" style="font-size:15px;color:var(--acc)" onclick="openEditPlan()">Editar</button></div>
   <div class="card">
     <div class="sub">Total de la cuenta</div>
@@ -630,7 +703,7 @@ async function copyBk(){try{await navigator.clipboard.writeText(document.getElem
 function impBk(){try{const d=toSept(toV3(JSON.parse(document.getElementById('bk').value)));if(!Array.isArray(d.plans))throw 0;S=d;save();toast('Datos importados');closeSheet()}catch(e){err('bk-e','Ese texto no es una copia válida')}}
 function openReset(){openSheet(`<b style="font-size:20px">Restablecer</b><div class="sub" style="margin-top:6px">Borra todas las notas de este dispositivo. Haz antes una copia de seguridad.</div><button class="btn" style="margin-top:14px;background:var(--bad)" onclick="S={plans:[],open:null,sept:true};save();toast('Borrado');closeSheet()">Borrar todo</button>`)}
 
-load();render();
+boot();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
 </script>
