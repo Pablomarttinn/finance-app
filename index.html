@@ -329,11 +329,11 @@ function renderNote(){
     const sp=sum(b.expenses),pp=pct(sp,b.total),r=rec(b),left=b.total-sp;
     const col=pp>=100?'var(--bad)':pp>=85?'var(--warn)':'var(--blue)';
     const pr=b.payments.filter(x=>x.received).length;
-    const pill=r>=b.total?`<span class="pill">recibida</span>`:r>0?`<span class="pill">recibido ${eur(r)}</span>`:`<span class="pill w">pendiente</span>`;
+    const pill=b.closed?`<span class="pill">cerrada</span>`:r>=b.total?`<span class="pill">recibida</span>`:r>0?`<span class="pill">recibido ${eur(r)}</span>`:`<span class="pill w">pendiente</span>`;
     return `<div class="item tap" onclick="openBeca('${b.id}')">
       <div class="row"><b style="font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(b.name)}</b><span class="sp"></span><span class="sub amt" style="flex:none;white-space:nowrap">${eur(sp)} / ${eur(b.total)}</span></div>
-      <div class="row" style="margin-top:4px">${pill.replace('class="pill','style="margin-left:0" class="pill')}<span class="sp"></span><span class="amt" style="flex:none;white-space:nowrap;font-size:13px;color:${left<0?'var(--bad)':'var(--txt)'}">${left<0?'Te pasas '+eur(-left):'Disponible '+eur(left)}</span></div>
-      <div class="row"><div class="bar s" style="flex:1"><i style="width:${Math.min(100,pp)}%;background:${col}"></i></div><span class="mut" style="margin-top:8px;width:38px;text-align:right">${pp} %</span></div>
+      <div class="row" style="margin-top:4px">${pill.replace('class="pill','style="margin-left:0" class="pill')}<span class="sp"></span><span class="amt" style="flex:none;white-space:nowrap;font-size:13px;color:${left<0?'var(--bad)':'var(--txt)'}">${b.closed?'Cerrada':left<0?'Te pasas '+eur(-left):'Disponible '+eur(left)}</span></div>
+      <div class="row"><div class="bar s" style="flex:1"><i style="width:${b.closed?100:Math.min(100,pp)}%;background:${b.closed?'var(--ok)':col}"></i></div><span class="mut" style="margin-top:8px;width:38px;text-align:right">${b.closed?100:pp} %</span></div>
       ${b.multi?`<div class="mut" style="margin-top:4px">${pr} de ${b.payments.length} pagos recibidos</div>`:''}
     </div>`}).join('')}<button class="add" onclick="openAddBeca()">＋ Nueva financiación</button></div>
 
@@ -350,15 +350,15 @@ function renderNote(){
 function openSit(){
   const p=P(),t=tstats(p).t;
   const sg=n=>`<span class="amt" style="color:${n>0.005?'var(--ok)':n<-0.005?'var(--bad)':'var(--sub)'}">${n>0.005?'+':n<-0.005?'−':''}${eur(Math.abs(n))}</span>`;
-  const fins=p.becas.map(b=>({n:b.name,r:rec(b),g:sum(b.expenses)}));
+  const fins=p.becas.map(b=>{const t=sum(b.expenses.filter(e=>e.transfer));return {n:b.name,r:rec(b),g:sum(b.expenses)-t,t}});
   const debts=p.deudas.map(d=>({n:d.name,f:Math.max(0,d.total-sum(d.repays))})).filter(d=>d.f>0);
-  const fin=fins.reduce((x,f)=>x+f.r-f.g,0),debt=debts.reduce((x,d)=>x+d.f,0);
+  const fin=fins.reduce((x,f)=>x+f.r-f.g-f.t,0),debt=debts.reduce((x,d)=>x+d.f,0);
   openSheet(`<b style="font-size:20px">Situación actual</b>
     <div class="list" style="margin-top:14px">
       <div class="item row"><span>Total de la cuenta${t.ext?' (con extras)':''}</span><span class="sp"></span><span class="amt">${eur(t.today)}</span></div>
     </div>
     <h2 style="margin-top:18px">Financiaciones</h2>
-    <div class="list">${fins.map(f=>`<div class="item"><div class="row"><span>${esc(f.n)}</span><span class="sp"></span>${sg(f.r-f.g)}</div><div class="mut">Recibido ${eur(f.r)} − gastado ${eur(f.g)}</div></div>`).join('')||'<div class="item sub">Sin financiaciones.</div>'}
+    <div class="list">${fins.map(f=>`<div class="item"><div class="row"><span>${esc(f.n)}</span><span class="sp"></span>${sg(f.r-f.g-f.t)}</div><div class="mut">Recibido ${eur(f.r)} − gastado ${eur(f.g)}${f.t?` − traspasado ${eur(f.t)}`:''}</div></div>`).join('')||'<div class="item sub">Sin financiaciones.</div>'}
       ${fins.length>1?`<div class="item row"><b style="font-weight:600">Total financiaciones</b><span class="sp"></span>${sg(fin)}</div>`:''}</div>
     <h2 style="margin-top:18px">Deuda pendiente</h2>
     <div class="list">${debts.map(d=>`<div class="item row"><span>${esc(d.n)}</span><span class="sp"></span>${sg(-d.f)}</div>`).join('')||'<div class="item sub">Nada pendiente.</div>'}</div>
@@ -424,7 +424,7 @@ function saveNewPlan(){
   BK.forEach(([k])=>{p.b[k]={initial:o.b[k].i,meta:o.b[k].i+o.b[k].q*o.m}});
   if(carry&&prev){
     const cp=x=>JSON.parse(JSON.stringify(x));
-    p.becas=prev.becas.filter(b=>rec(b)<b.total||sum(b.expenses)<b.total).map(cp);
+    p.becas=prev.becas.filter(b=>!b.closed).filter(b=>rec(b)<b.total||sum(b.expenses)<b.total).map(cp);
     p.deudas=prev.deudas.filter(d=>sum(d.repays)<d.total).map(cp);
   }
   S.plans.push(p);toast('Nota creada');go(p.id);
@@ -553,7 +553,7 @@ function saveExtra(){
   }
   P().extras.push({id:uid(),concept:c,amount:a,fija:f,inv:i});save();toast('Ahorro extra añadido');closeSheet();
 }
-function delExtra(id){const p=P();p.extras=p.extras.filter(x=>x.id!==id);save();render()}
+function delExtra(id){const p=P();const x=p.extras.find(e=>e.id===id);if(x&&x.fromBeca){toast('Este ahorro viene de cerrar una financiación: reábrela para quitarlo');return}p.extras=p.extras.filter(x=>x.id!==id);save();render()}
 
 /* ---------- financiaciones ---------- */
 function openBeca(id){
@@ -579,9 +579,52 @@ function openBeca(id){
     ${b.multi&&Math.abs(ps-b.total)>0.005?`<div class="warnl">Los pagos suman ${eur(ps)} y el total es ${eur(b.total)}.</div>`:''}
     <h2 style="margin-top:20px">Gastos</h2>
     <div class="list">
-      ${b.expenses.slice().reverse().map(e=>`<div class="item row"><div><div>${esc(e.concept)}</div>${e.date?`<div class="mut">${esc(e.date)}</div>`:''}</div><span class="sp"></span><span class="amt">${eur(e.amount)}</span><button class="del" aria-label="Borrar" onclick="delExp('${b.id}','${e.id}')">×</button></div>`).join('')||'<div class="item sub">Sin gastos todavía.</div>'}
-      <button class="add" onclick="openAddExpense('${b.id}')">＋ Añadir gasto</button>
-    </div>`);
+      ${b.expenses.slice().reverse().map(e=>`<div class="item row"><div><div${e.transfer?' style="color:var(--ok)"':''}>${esc(e.concept)}</div>${e.date?`<div class="mut">${esc(e.date)}${e.transfer?' · al cerrar':''}</div>`:''}</div><span class="sp"></span><span class="amt">${eur(e.amount)}</span>${e.transfer?'':`<button class="del" aria-label="Borrar" onclick="delExp('${b.id}','${e.id}')">×</button>`}</div>`).join('')||'<div class="item sub">Sin gastos todavía.</div>'}
+      ${b.closed?'':`<button class="add" onclick="openAddExpense('${b.id}')">＋ Añadir gasto</button>`}
+    </div>
+    ${b.closed?`<button class="btn" style="margin-top:22px" onclick="reopenBeca('${b.id}')">Reabrir financiación</button><div class="mut" style="margin-top:6px;text-align:center">Se quitarán el traspaso y su ahorro extra.</div>`
+      :`<button class="btn" style="margin-top:22px;background:var(--bad);color:#fff" onclick="openCloseBeca('${b.id}')">Cerrar financiación</button>`}`);
+}
+let cMode='fija';
+function openCloseBeca(id){
+  const b=F(id),r=rec(b),g=sum(b.expenses),left=Math.round((r-g)*100)/100,pend=b.total-r;cMode='fija';
+  openSheet(`<b style="font-size:20px">Cerrar ${esc(b.name)}</b>
+    <div class="list" style="margin-top:14px">
+      <div class="item row"><span>Recibido</span><span class="sp"></span><span class="amt">${eur(r)}</span></div>
+      <div class="item row"><span>Gastado</span><span class="sp"></span><span class="amt">− ${eur(g)}</span></div>
+      <div class="item row"><b style="font-weight:600">${left>0?'Sobrante a tu ahorro':left<0?'Te has pasado':'Sobrante'}</b><span class="sp"></span><b class="amt" style="color:${left>0?'var(--ok)':left<0?'var(--bad)':'var(--sub)'}">${eur(Math.abs(left))}</b></div>
+    </div>
+    ${pend>0.005?`<div class="warnl">Te quedan ${eur(pend)} sin cobrar. Solo se traspasa lo ya cobrado; si ya lo tienes, márcalo antes como recibido.</div>`:''}
+    ${left>0.005?`<div class="sub" style="margin-top:12px">Se añadirá un gasto "Traspaso a ahorro" en la financiación y un ahorro extra "Ahorro sobrante ${esc(b.name)}".</div>
+    <label>¿Dónde va el sobrante?</label>
+    <div class="seg">${[['fija','Fija'],['inv','Inversión'],['split','Repartir']].map(([k,n])=>`<button class="${k===cMode?'on':''}" data-c="${k}" onclick="cPick('${k}')">${n}</button>`).join('')}</div>
+    <div id="c-split" style="display:none"><div class="grid" style="margin-top:4px"><div><label>Cartera fija (€)</label><input id="c-f" inputmode="decimal" oninput="cCalc('f',${left})"></div><div><label>Plan de inversión (€)</label><input id="c-i" inputmode="decimal" oninput="cCalc('i',${left})"></div></div></div>`
+    :left<-0.005?`<div class="sub" style="margin-top:12px">No hay sobrante: la financiación se cerrará sin traspaso. Lo que te has pasado seguirá restando en la Situación actual.</div>`
+    :`<div class="sub" style="margin-top:12px">No hay sobrante: la financiación se cerrará sin traspaso.</div>`}
+    <div class="err" id="c-e"></div>
+    <button class="btn" style="margin-top:14px;background:var(--bad);color:#fff" onclick="closeBeca('${id}')">Cerrar financiación</button>`);
+}
+function cPick(k){cMode=k;document.querySelectorAll('[data-c]').forEach(b=>b.classList.toggle('on',b.dataset.c===k));document.getElementById('c-split').style.display=k==='split'?'block':'none'}
+function cCalc(w,a){const src=document.getElementById(w==='f'?'c-f':'c-i'),dst=document.getElementById(w==='f'?'c-i':'c-f');const v=num(src.value);if(isNaN(v)){if(String(src.value).trim()==='')dst.value='';return}dst.value=v<=a?fmtIn(a-v)||'0':''}
+function closeBeca(id){
+  const b=F(id),left=Math.round((rec(b)-sum(b.expenses))*100)/100;
+  if(left>0.005){
+    let f=0,i=0;
+    if(cMode==='fija')f=left;else if(cMode==='inv')i=left;else{
+      f=numOr0(document.getElementById('c-f').value);i=numOr0(document.getElementById('c-i').value);
+      if(isNaN(f)||isNaN(i)||f<0||i<0)return err('c-e','Revisa el reparto');
+      if(Math.abs(f+i-left)>0.005)return err('c-e',`El reparto suma ${eur(f+i)} y el sobrante es ${eur(left)}`);
+    }
+    const tid=uid();
+    b.expenses.push({id:tid,concept:'Traspaso a ahorro',amount:left,date:today(),transfer:true});
+    P().extras.push({id:uid(),concept:'Ahorro sobrante '+b.name,amount:left,fija:f,inv:i,fromBeca:b.id});
+  }
+  b.closed=true;save();toast('Financiación cerrada');openBeca(id);
+}
+function reopenBeca(id){
+  const p=P(),b=F(id);
+  b.expenses=b.expenses.filter(e=>!e.transfer);p.extras=p.extras.filter(x=>x.fromBeca!==id);
+  b.closed=false;save();toast('Financiación reabierta');openBeca(id);
 }
 function togglePay(bid,pid){const x=F(bid).payments.find(p=>p.id===pid);x.received=!x.received;x.date=x.received?today():null;save();openBeca(bid)}
 function delPay(bid,pid){const b=F(bid);if(b.payments.length<=1){toast('Debe quedar al menos un pago');return}b.payments=b.payments.filter(p=>p.id!==pid);save();openBeca(bid)}
